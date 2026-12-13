@@ -166,8 +166,13 @@ function showErr(msg){
   var s=document.getElementById('loadMsg');
   if(s)s.textContent='ОШИБКА: '+msg;
 }
+/* игнорируем чужие кросс-доменные ошибки SDK ("Script error.") */
 window.addEventListener('error',function(e){
-  showErr((e.message||'ошибка')+(e.lineno?' (стр. '+e.lineno+')':''));
+  var msg=(e&&e.message)?e.message:'';
+  if(msg==='Script error.'||msg==='')return;
+  var fn=(e&&e.filename)?e.filename:'';
+  if(fn&&/yandex\.ru|pikabu\.ru|sdk\.js|\/sdk\//.test(fn))return;
+  showErr(msg+(e.lineno?' (стр. '+e.lineno+')':''));
 });
 setTimeout(function(){
   var l=document.getElementById('loader');
@@ -203,6 +208,7 @@ let state='play',paused=false,frozen=0,shake=0,flash=0,tGlobal=0,markerT=0,locke
 let stall=0,winStuck=0,transitioning=false;
 let boostCool={};
 let parts=[];
+let PLATFORM='none';
 try{
   coins=+localStorage.getItem('ts_c')||0;
   best=+localStorage.getItem('ts_b')||1;
@@ -275,15 +281,24 @@ const SND={
   boss:function(){this.tone(98,0.5,'sawtooth',0.2);this.tone(147,0.5,'sawtooth',0.16,0.12);}
 };
 
-/* ---------- SDK: Яндекс + Пикабу ---------- */
+/* ---------- SDK: грузим ТОЛЬКО родной SDK платформы ---------- */
 let ysdk=null,pksdk=null,pkReady=false,adLock=false,adLockSince=0,rwB=false,lastFull=0;
-function inPlatform(){
-  try{
-    if(location.hostname&&location.hostname.indexOf('pikabu.ru')>=0)return true;
-    if(window.top!==window.self)return true;
-  }catch(e){return true;}
-  return false;
+function detectPlatform(){
+  var host='';try{host=location.hostname||'';}catch(e){}
+  if(host.indexOf('pikabu.ru')>=0)return 'pikabu';
+  if(host.indexOf('yandex.')>=0)return 'yandex';
+  var topHost='';
+  try{topHost=window.top.location.hostname||'';}catch(e){topHost='';}
+  if(topHost){
+    if(topHost.indexOf('pikabu.ru')>=0)return 'pikabu';
+    if(topHost.indexOf('yandex.')>=0)return 'yandex';
+  }
+  var ref='';try{ref=document.referrer||'';}catch(e){}
+  if(ref.indexOf('pikabu.ru')>=0)return 'pikabu';
+  if(ref.indexOf('yandex.')>=0)return 'yandex';
+  return 'none';
 }
+function inPlatform(){return PLATFORM!=='none';}
 function setAdLock(v){
   adLock=v;
   adLockSince=v?Date.now():0;
@@ -344,7 +359,7 @@ function platformReady(){
 }
 function rvOK(){
   if(ysdk)return true;
-  return inPlatform()&&!!(pksdk&&pksdk.ads&&pksdk.ads.rewarded&&pksdk.ads.rewarded.isSupported);
+  return !!(pksdk&&pksdk.ads&&pksdk.ads.rewarded&&pksdk.ads.rewarded.isSupported);
 }
 function fullAd(){
   const t=Date.now();
@@ -360,7 +375,7 @@ function fullAd(){
       }catch(e){fin();}
     });
   }
-  if(pksdk&&inPlatform()&&pksdk.ads&&pksdk.ads.fullscreen&&pksdk.ads.fullscreen.isSupported){
+  if(pksdk&&pksdk.ads&&pksdk.ads.fullscreen&&pksdk.ads.fullscreen.isSupported){
     lastFull=t;
     return withTimeout(pksdk.ads.fullscreen.canShow(),2000).then(function(can){
       if(!can)return null;
@@ -386,7 +401,7 @@ function rewardAd(cb){
     }catch(e){fin();}
     return;
   }
-  if(!(pksdk&&inPlatform()&&pksdk.ads&&pksdk.ads.rewarded&&pksdk.ads.rewarded.isSupported)){
+  if(!(pksdk&&pksdk.ads&&pksdk.ads.rewarded&&pksdk.ads.rewarded.isSupported)){
     toast('Реклама недоступна');return;
   }
   rwB=true;setAdLock(true);
@@ -436,7 +451,6 @@ function bakeDots(){
 function key(c,r){return c+','+r;}
 function modFor(n){if(n%5===0)return 'boss';return MODS[(n-1)%5];}
 function themeFor(n){return THEMES[Math.floor((n-1)/5)%THEMES.length];}
-/* прогрессия сложности головоломки: плотнее, длиннее, меньше подсказок */
 function puzzleCfg(n){
   return {
     count:Math.min(18,8+Math.ceil(n*0.9)),
@@ -1352,6 +1366,9 @@ function selfTests(){
     ok('Повторный клик «Далее» не фармит монеты',(function(){
       const c0=coins;nextLevel();return coins===c0;
     })());
+    ok('Детект платформы не бросает',(function(){
+      try{const p=detectPlatform();return typeof p==='string';}catch(e){return false;}
+    })());
   }catch(e){ok('Исключение: '+e.message,false);}
   return {pass:p,fail:f,total:p+f,results:R};
 }
@@ -1389,10 +1406,14 @@ function bootFail(stage,e){
   try{startLevel(1);}catch(e){bootFail('level',e);return;}
   el('loader').style.display='none';
   requestAnimationFrame(loop);
-  Promise.all([loadYandex(),loadPikabu()]).then(function(){
+  PLATFORM=detectPlatform();
+  const loads=[];
+  if(PLATFORM==='yandex')loads.push(loadYandex());
+  else if(PLATFORM==='pikabu')loads.push(loadPikabu());
+  Promise.all(loads).then(function(){
     platformReady();
     el('btnMult').style.display=rvOK()?'flex':'none';
-    dbg('ysdk='+!!ysdk+' pksdk='+!!pksdk);
+    dbg('platform='+PLATFORM+' ysdk='+!!ysdk+' pksdk='+!!pksdk);
   });
   if(TEST)reportTests();
   setTimeout(function(){
